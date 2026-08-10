@@ -111,6 +111,18 @@ describe('createContact', () => {
     expect(result.name).toBe('Test Corp')
   })
 
+  it('wraps parentId as a parent reference — makes the person an Ansprechpartner', async () => {
+    let capturedBody: Record<string, unknown> = {}
+    server.use(
+      http.post(`${BASE}/Contact`, async ({ request }) => {
+        capturedBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ objects: makeContact() })
+      })
+    )
+    await createContact({ surename: 'Jane', familyname: 'Doe', parentId: '123' })
+    expect(capturedBody.parent).toEqual({ id: '123', objectName: 'Contact' })
+  })
+
   it('creates contact without name (omits name field)', async () => {
     let capturedBody: Record<string, unknown> = {}
     server.use(

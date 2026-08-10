@@ -297,6 +297,79 @@ describe('createOrder', () => {
     })
     expect(result.id).toBe('99')
   })
+
+  it('fetches an order number and sends version — the factory rejects both missing', async () => {
+    let captured: any = null
+    server.use(
+      http.get(`${BASE}/Order/Factory/getNextOrderNumber`, () =>
+        HttpResponse.json({ objects: 'AN-4711' })
+      ),
+      http.post(`${BASE}/Order/Factory/saveOrder`, async ({ request }) => {
+        captured = await request.json()
+        return HttpResponse.json({ objects: { order: makeOrder() } })
+      })
+    )
+    await createOrder({
+      contactId: '1',
+      positions: [{ quantity: 1, price: 10, name: 'Item', taxRate: 0 }],
+    })
+    expect(captured.order.orderNumber).toBe('AN-4711')
+    expect(captured.order.version).toBe(0)
+  })
+
+  it('honours an explicitly passed orderNumber', async () => {
+    let captured: any = null
+    server.use(
+      http.post(`${BASE}/Order/Factory/saveOrder`, async ({ request }) => {
+        captured = await request.json()
+        return HttpResponse.json({ objects: { order: makeOrder() } })
+      })
+    )
+    await createOrder({
+      contactId: '1',
+      orderNumber: 'AN-0001',
+      positions: [{ quantity: 1, price: 10, name: 'Item', taxRate: 0 }],
+    })
+    expect(captured.order.orderNumber).toBe('AN-0001')
+  })
+
+  it('stores a recipient address snapshot — takeDefaultAddress does not fill it', async () => {
+    let captured: any = null
+    server.use(
+      http.get(`${BASE}/Contact/:id`, () =>
+        HttpResponse.json({ objects: [{ name: 'ACME GmbH' }] })
+      ),
+      http.get(`${BASE}/ContactAddress`, () =>
+        HttpResponse.json({
+          objects: [{ street: 'Hauptstr. 1', zip: '50931', city: 'Köln' }],
+        })
+      ),
+      http.post(`${BASE}/Order/Factory/saveOrder`, async ({ request }) => {
+        captured = await request.json()
+        return HttpResponse.json({ objects: { order: makeOrder() } })
+      })
+    )
+    await createOrder({
+      contactId: '1',
+      positions: [{ quantity: 1, price: 10, name: 'Item', taxRate: 0 }],
+    })
+    expect(captured.order.addressName).toBe('ACME GmbH')
+    expect(captured.order.address).toBe('ACME GmbH\nHauptstr. 1\n50931 Köln')
+  })
+
+  it('still creates the order when the address lookup fails', async () => {
+    server.use(
+      http.get(`${BASE}/Contact/:id`, () => HttpResponse.error()),
+      http.post(`${BASE}/Order/Factory/saveOrder`, () =>
+        HttpResponse.json({ objects: { order: makeOrder({ id: '77' }) } })
+      )
+    )
+    const result = await createOrder({
+      contactId: '1',
+      positions: [{ quantity: 1, price: 10, name: 'Item', taxRate: 0 }],
+    })
+    expect(result.id).toBe('77')
+  })
 })
 
 describe('createOrder userId caching', () => {
@@ -410,6 +483,30 @@ describe('getOrderPdf', () => {
     )
     await getOrderPdf({ id: '40', download: true })
     expect(capturedUrl).toContain('download=true')
+  })
+
+  it('sends preventSendBy=true by default — a plain read must not mark the order as sent', async () => {
+    let capturedUrl = ''
+    server.use(
+      http.get(`${BASE}/Order/40/getPdf`, ({ request }) => {
+        capturedUrl = request.url
+        return HttpResponse.json({ objects: { content: 'pdf' } })
+      })
+    )
+    await getOrderPdf({ id: '40' })
+    expect(capturedUrl).toContain('preventSendBy=true')
+  })
+
+  it('omits preventSendBy when explicitly set to false', async () => {
+    let capturedUrl = ''
+    server.use(
+      http.get(`${BASE}/Order/40/getPdf`, ({ request }) => {
+        capturedUrl = request.url
+        return HttpResponse.json({ objects: { content: 'pdf' } })
+      })
+    )
+    await getOrderPdf({ id: '40', preventSendBy: false })
+    expect(capturedUrl).not.toContain('preventSendBy')
   })
 })
 
@@ -548,6 +645,47 @@ describe('updateOrderPosition', () => {
     await updateOrderPosition({ id: '400', price: 50 })
     expect(capturedBody.quantity).toBeUndefined()
     expect(capturedBody.price).toBe(50)
+  })
+
+  it('sends priceNet/priceGross alongside price — sevdesk ignores price on its own', async () => {
+    let capturedBody: Record<string, unknown> = {}
+    server.use(
+      http.put(`${BASE}/OrderPos/400`, async ({ request }) => {
+        capturedBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ objects: makeOrderPos() })
+      })
+    )
+    await updateOrderPosition({ id: '400', price: 100, taxRate: 19 })
+    expect(capturedBody.priceNet).toBe(100)
+    expect(capturedBody.priceTax).toBe(19)
+    expect(capturedBody.priceGross).toBe(119)
+  })
+
+  it('reads the current tax rate when none is passed with the new price', async () => {
+    let capturedBody: Record<string, unknown> = {}
+    server.use(
+      http.get(`${BASE}/OrderPos/400`, () =>
+        HttpResponse.json({ objects: makeOrderPos({ taxRate: '7' }) })
+      ),
+      http.put(`${BASE}/OrderPos/400`, async ({ request }) => {
+        capturedBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ objects: makeOrderPos() })
+      })
+    )
+    await updateOrderPosition({ id: '400', price: 200 })
+    expect(capturedBody.priceGross).toBe(214)
+  })
+
+  it('wraps unity as an object', async () => {
+    let capturedBody: Record<string, unknown> = {}
+    server.use(
+      http.put(`${BASE}/OrderPos/400`, async ({ request }) => {
+        capturedBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ objects: makeOrderPos() })
+      })
+    )
+    await updateOrderPosition({ id: '400', unity: 13 })
+    expect(capturedBody.unity).toEqual({ id: 13, objectName: 'Unity' })
   })
 
   it('updates all fields', async () => {

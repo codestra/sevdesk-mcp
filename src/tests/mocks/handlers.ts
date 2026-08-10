@@ -136,6 +136,10 @@ export const handlers = [
   http.get(`${BASE}/Order`, () =>
     HttpResponse.json({ objects: [makeOrder()] })
   ),
+  // Must precede /Order/:id — otherwise the parameterised route swallows it.
+  http.get(`${BASE}/Order/Factory/getNextOrderNumber`, () =>
+    HttpResponse.json({ objects: 'AN-1000' })
+  ),
   http.get(`${BASE}/Order/:id`, () =>
     HttpResponse.json({ objects: makeOrder() })
   ),
