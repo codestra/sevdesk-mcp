@@ -133,6 +133,7 @@ export const createContactSchema = {
   academicTitle: z.string().optional().describe("Academic title (Dr., Prof., etc.)"),
   gender: z.string().optional().describe("Gender (m/f)"),
   birthday: z.string().optional().describe("Birthday (YYYY-MM-DD)"),
+  parentId: z.string().optional().describe("Parent organisation contact ID — makes this person an Ansprechpartner of that company"),
 };
 
 /**
@@ -154,6 +155,7 @@ export const updateContactSchema = {
   academicTitle: z.string().optional().describe("Academic title (Dr., Prof., etc.)"),
   gender: z.string().optional().describe("Gender (m/f)"),
   birthday: z.string().optional().describe("Birthday (YYYY-MM-DD)"),
+  parentId: z.string().optional().describe("Parent organisation contact ID — makes this person an Ansprechpartner of that company"),
 };
 
 /**
@@ -187,6 +189,7 @@ export async function createContact(params: {
   academicTitle?: string;
   gender?: string;
   birthday?: string;
+  parentId?: string;
 }): Promise<Contact> {
   const body: Record<string, unknown> = {};
 
@@ -207,6 +210,11 @@ export async function createContact(params: {
   if (params.academicTitle !== undefined) body.academicTitle = params.academicTitle;
   if (params.gender !== undefined) body.gender = params.gender;
   if (params.birthday !== undefined) body.birthday = params.birthday;
+  // Links a person to their organisation — sevdesk shows these as "Ansprechpartner".
+  // Note: sevdesk has no job-title field on Contact; put the role in `description`.
+  if (params.parentId !== undefined) {
+    body.parent = { id: params.parentId, objectName: "Contact" };
+  }
 
   const response = await sevdeskPost<SevdeskSingleResponse<Contact>>("/Contact", body);
   return extractSingleObject(response);
@@ -231,6 +239,7 @@ export async function updateContact(params: {
   academicTitle?: string;
   gender?: string;
   birthday?: string;
+  parentId?: string;
 }): Promise<Contact> {
   const body: Record<string, unknown> = {};
 
@@ -248,6 +257,11 @@ export async function updateContact(params: {
   if (params.academicTitle !== undefined) body.academicTitle = params.academicTitle;
   if (params.gender !== undefined) body.gender = params.gender;
   if (params.birthday !== undefined) body.birthday = params.birthday;
+  // Links a person to their organisation — sevdesk shows these as "Ansprechpartner".
+  // Note: sevdesk has no job-title field on Contact; put the role in `description`.
+  if (params.parentId !== undefined) {
+    body.parent = { id: params.parentId, objectName: "Contact" };
+  }
 
   const response = await sevdeskPut<SevdeskSingleResponse<Contact>>(`/Contact/${params.id}`, body);
   return extractSingleObject(response);

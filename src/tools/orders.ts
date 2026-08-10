@@ -21,6 +21,62 @@ async function getCurrentUserId(): Promise<string> {
   return cachedUserId;
 }
 
+/**
+ * Get the next free order number for a given order type.
+ *
+ * Unlike Invoice/Factory/saveInvoice, the Order factory does not generate a
+ * number on its own — an order created without one is rejected with a 400.
+ */
+async function getNextOrderNumber(orderType: string): Promise<string> {
+  const response = await sevdeskFetch<{ objects: string }>(
+    `/Order/Factory/getNextOrderNumber?orderType=${encodeURIComponent(orderType)}&useNextNumber=true`
+  );
+  return response.objects;
+}
+
+/**
+ * Build the recipient address snapshot for an order.
+ *
+ * `takeDefaultAddress: true` does not populate the order's own address fields,
+ * which leaves the recipient block empty on the rendered PDF. So we resolve the
+ * contact's name and its default address ourselves and store a snapshot.
+ */
+async function buildAddressSnapshot(
+  contactId: string
+): Promise<{ addressName?: string; address?: string }> {
+  try {
+    const contactRes = await sevdeskFetch<{
+      objects: Array<{ name?: string | null; surename?: string | null; familyname?: string | null }>;
+    }>(`/Contact/${contactId}`);
+    const contact = contactRes.objects[0];
+    if (!contact) return {};
+
+    const addressName =
+      contact.name ||
+      [contact.surename, contact.familyname].filter(Boolean).join(" ") ||
+      undefined;
+
+    const addressRes = await sevdeskFetch<{
+      objects: Array<{ street?: string | null; zip?: string | null; city?: string | null }>;
+    }>(`/ContactAddress?contact[id]=${contactId}&contact[objectName]=Contact&limit=1`);
+    const addr = addressRes.objects[0];
+
+    const lines = [
+      addressName,
+      addr?.street || undefined,
+      [addr?.zip, addr?.city].filter(Boolean).join(" ") || undefined,
+    ].filter(Boolean);
+
+    return {
+      addressName,
+      address: lines.length > 0 ? lines.join("\n") : undefined,
+    };
+  } catch {
+    // Address enrichment is best-effort — never block order creation on it.
+    return {};
+  }
+}
+
 // ============================================================================
 // Schemas
 // ============================================================================
@@ -76,6 +132,7 @@ export const createOrderSchema = {
   taxType: z.string().optional().describe("Tax type: default, eu, noteu, custom, ss (v1.0 — use taxRule for v2.0 accounts)"),
   taxRule: z.number().optional().describe("Tax rule for v2.0 accounts: 1=taxable (default for Regelbesteuerer), 2=EU intra-community, 3=reverse charge §13b, 11=Kleinunternehmer §19, 17=not taxable inland"),
   showNet: z.boolean().optional().describe("Show net prices (default: true)"),
+  orderNumber: z.string().optional().describe("Order number (fetched from sevdesk if not provided)"),
 };
 
 /**
@@ -88,6 +145,9 @@ export const updateOrderSchema = {
   footText: z.string().optional().describe("Text after positions"),
   deliveryDate: z.string().optional().describe("Delivery date (YYYY-MM-DD)"),
   customerInternalNote: z.string().optional().describe("Internal note"),
+  address: z.string().optional().describe("Recipient address block (newline separated)"),
+  addressName: z.string().optional().describe("Recipient name shown above the address"),
+  refreshAddress: z.boolean().optional().describe("Re-derive the recipient address from the linked contact"),
 };
 
 /**
@@ -103,6 +163,7 @@ export const deleteOrderSchema = {
 export const getOrderPdfSchema = {
   id: z.string().describe("The sevdesk order ID"),
   download: z.boolean().optional().describe("Set to true to get download-ready content"),
+  preventSendBy: z.boolean().optional().describe("Default true. Set false ONLY to deliberately mark the order as sent — sevdesk then freezes the PDF permanently"),
 };
 
 /**
@@ -166,6 +227,7 @@ export const updateOrderPositionSchema = {
   taxRate: z.number().optional().describe("Tax rate percentage"),
   text: z.string().optional().describe("Additional text"),
   discount: z.number().optional().describe("Discount percentage"),
+  unity: z.number().optional().describe("Unity ID (1=piece, 9=hour, 13=day)"),
 };
 
 /**
@@ -260,12 +322,17 @@ export async function createOrder(params: {
   taxType?: string;
   taxRule?: number;
   showNet?: boolean;
+  orderNumber?: string;
 }): Promise<Order> {
   const orderDate = params.orderDate || new Date().toISOString().split("T")[0];
+  const orderType = params.orderType || "AN";
   const userId = await getCurrentUserId();
+  const orderNumber = params.orderNumber || (await getNextOrderNumber(orderType));
 
   const order: Record<string, unknown> = {
     objectName: "Order",
+    orderNumber: orderNumber,
+    version: 0,
     contact: { id: params.contactId, objectName: "Contact" },
     contactPerson: { id: userId, objectName: "SevUser" },
     orderDate: orderDate,
@@ -275,12 +342,17 @@ export async function createOrder(params: {
     taxRate: 0,
     taxText: "Umsatzsteuer",
     currency: params.currency || "EUR",
-    orderType: params.orderType || "AN",
+    orderType: orderType,
     mapAll: true,
     showNet: params.showNet !== false,
   };
 
   if (params.taxRule !== undefined) order.taxRule = { id: params.taxRule, objectName: "TaxRule" };
+
+  const snapshot = await buildAddressSnapshot(params.contactId);
+  if (snapshot.addressName !== undefined) order.addressName = snapshot.addressName;
+  if (snapshot.address !== undefined) order.address = snapshot.address;
+
   if (params.header !== undefined) order.header = params.header;
   if (params.headText !== undefined) order.headText = params.headText;
   if (params.footText !== undefined) order.footText = params.footText;
@@ -327,6 +399,9 @@ export async function updateOrder(params: {
   footText?: string;
   deliveryDate?: string;
   customerInternalNote?: string;
+  address?: string;
+  addressName?: string;
+  refreshAddress?: boolean;
 }): Promise<Order> {
   const body: Record<string, unknown> = {};
 
@@ -335,6 +410,33 @@ export async function updateOrder(params: {
   if (params.footText !== undefined) body.footText = params.footText;
   if (params.deliveryDate !== undefined) body.deliveryDate = params.deliveryDate;
   if (params.customerInternalNote !== undefined) body.customerInternalNote = params.customerInternalNote;
+
+  // NOTE: sevdesk freezes the rendered PDF once an order carries a `sendDate`.
+  // Every later edit is accepted and stored, but getPdf keeps returning the old
+  // document — silently. `sendDate` is set by an actual send, by opening the
+  // order in the sevdesk UI, AND by calling getPdf without `preventSendBy=true`.
+  // It cannot be cleared: PUT with `sendDate: null` is accepted and ignored, and
+  // resetting the status to 100 does not help either (both verified 2026-08-10).
+  // The only remedy is to recreate the order. So: finish the text first, then
+  // create the order, and always read the PDF with preventSendBy=true.
+  if (params.address !== undefined) body.address = params.address;
+  if (params.addressName !== undefined) body.addressName = params.addressName;
+
+  // Re-derive the recipient block from the linked contact.
+  if (params.refreshAddress) {
+    const existing = await sevdeskFetch<SevdeskSingleResponse<Order>>(`/Order/${params.id}`);
+    const order = extractSingleObject(existing);
+    const contactId = (order as unknown as { contact?: { id: string } }).contact?.id;
+    if (contactId) {
+      const snapshot = await buildAddressSnapshot(contactId);
+      if (snapshot.addressName !== undefined && body.addressName === undefined) {
+        body.addressName = snapshot.addressName;
+      }
+      if (snapshot.address !== undefined && body.address === undefined) {
+        body.address = snapshot.address;
+      }
+    }
+  }
 
   const response = await sevdeskPut<SevdeskSingleResponse<Order>>(`/Order/${params.id}`, body);
   return extractSingleObject(response);
@@ -350,8 +452,16 @@ export async function deleteOrder(params: { id: string }): Promise<void> {
 /**
  * Get order PDF as base64
  */
-export async function getOrderPdf(params: { id: string; download?: boolean }): Promise<string> {
-  const queryString = params.download ? "?download=true" : "";
+export async function getOrderPdf(params: {
+  id: string;
+  download?: boolean;
+  preventSendBy?: boolean;
+}): Promise<string> {
+  // Defaults to preventSendBy=true: without it sevdesk treats the fetch as a
+  // send, stamps sendDate and freezes the rendered document for good.
+  const base = params.preventSendBy === false ? "" : "preventSendBy=true";
+  const parts = [base, params.download ? "download=true" : ""].filter(Boolean);
+  const queryString = parts.length ? `?${parts.join("&")}` : "";
   return sevdeskFetchPdf(`/Order/${params.id}/getPdf${queryString}`);
 }
 
@@ -457,15 +567,32 @@ export async function updateOrderPosition(params: {
   taxRate?: number;
   text?: string;
   discount?: number;
+  unity?: number;
 }): Promise<OrderPos> {
   const body: Record<string, unknown> = {};
 
   if (params.quantity !== undefined) body.quantity = params.quantity;
-  if (params.price !== undefined) body.price = params.price;
   if (params.name !== undefined) body.name = params.name;
   if (params.taxRate !== undefined) body.taxRate = params.taxRate;
   if (params.text !== undefined) body.text = params.text;
   if (params.discount !== undefined) body.discount = params.discount;
+  if (params.unity !== undefined) body.unity = { id: params.unity, objectName: "Unity" };
+
+  // sevdesk derives the position total from priceNet/priceGross and silently
+  // ignores a lone `price` on update — the old value survives. Send all three.
+  if (params.price !== undefined) {
+    let taxRate = params.taxRate;
+    if (taxRate === undefined) {
+      const current = await sevdeskFetch<SevdeskSingleResponse<OrderPos>>(`/OrderPos/${params.id}`);
+      const pos = extractSingleObject(current) as unknown as { taxRate?: string | number };
+      taxRate = Number(pos.taxRate ?? 0);
+    }
+    const round = (n: number) => Math.round(n * 100) / 100;
+    body.price = params.price;
+    body.priceNet = params.price;
+    body.priceTax = round(params.price * (taxRate / 100));
+    body.priceGross = round(params.price * (1 + taxRate / 100));
+  }
 
   const response = await sevdeskPut<SevdeskSingleResponse<OrderPos>>(`/OrderPos/${params.id}`, body);
   return extractSingleObject(response);
