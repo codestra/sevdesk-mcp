@@ -4,7 +4,7 @@
  */
 
 import { z } from "zod";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { sevdeskFetch, sevdeskPost, sevdeskUploadFile, sevdeskPut, sevdeskDelete, sevdeskFetchPdf, buildQueryString, SevdeskApiResponse, SevdeskSingleResponse, extractSingleObject } from "../api.js";
 import type { Invoice, InvoicePos } from "../types.js";
@@ -264,6 +264,8 @@ export const createInvoiceSchema = {
   invoiceType: z.string().optional().describe("Invoice type: RE (default), SR (partial), ER (final), AR (advance), WKR (recurring)"),
   showNet: z.boolean().optional().describe("Show net prices (default: true)"),
   sendType: z.string().optional().describe("Send type: VPR (print), VM (mail), VP (post), VPDF (pdf)"),
+  template: z.string().optional().describe("Layout template ID (see list_document_layouts). Defaults to env SEVDESK_INVOICE_TEMPLATE if set"),
+  letterpaper: z.string().optional().describe("Letterpaper ID (see list_document_layouts). Defaults to env SEVDESK_INVOICE_LETTERPAPER if set"),
 };
 
 /**
@@ -320,6 +322,8 @@ export const deleteInvoiceSchema = {
 export const getInvoicePdfSchema = {
   id: z.string().describe("The sevdesk invoice ID"),
   download: z.boolean().optional().describe("Set to true to get download-ready content"),
+  outputPath: z.string().optional().describe("Absolute path to write the decoded PDF to; the result then names the file instead of returning base64"),
+  preventSendBy: z.boolean().optional().describe("Default true. false lets sevdesk treat the fetch as a send, which sets a draft to Open (status 200)"),
 };
 
 /**
@@ -459,6 +463,8 @@ export async function createInvoice(params: {
   invoiceType?: string;
   showNet?: boolean;
   sendType?: string;
+  template?: string;
+  letterpaper?: string;
 }): Promise<Invoice> {
   const invoiceDate = params.invoiceDate || new Date().toISOString().split("T")[0];
   const userId = await getCurrentUserId();
@@ -522,7 +528,16 @@ export async function createInvoice(params: {
   };
 
   const response = await sevdeskPost<{ objects: { invoice: Invoice } }>("/Invoice/Factory/saveInvoice", body);
-  return response.objects.invoice;
+  const created = response.objects.invoice;
+
+  // saveInvoice takes no layout fields; sevdesk then picks its own template and
+  // letterpaper, which need not be the account default. Set them explicitly.
+  const template = params.template ?? process.env.SEVDESK_INVOICE_TEMPLATE;
+  const letterpaper = params.letterpaper ?? process.env.SEVDESK_INVOICE_LETTERPAPER;
+  if (template || letterpaper) {
+    await setInvoiceLayout({ id: String(created.id), template, letterpaper });
+  }
+  return created;
 }
 
 /**
@@ -663,9 +678,24 @@ export async function deleteInvoice(params: { id: string }): Promise<void> {
 /**
  * Get invoice PDF as base64
  */
-export async function getInvoicePdf(params: { id: string; download?: boolean }): Promise<string> {
-  const queryString = params.download ? "?download=true" : "";
-  return sevdeskFetchPdf(`/Invoice/${params.id}/getPdf${queryString}`);
+export async function getInvoicePdf(params: {
+  id: string;
+  download?: boolean;
+  outputPath?: string;
+  preventSendBy?: boolean;
+}): Promise<string> {
+  // Defaults to preventSendBy=true: without it sevdesk treats the fetch as a send
+  // and moves a draft to Open (seen 2026-12-01), same as with orders.
+  const parts = [
+    params.preventSendBy === false ? "" : "preventSendBy=true",
+    params.download ? "download=true" : "",
+  ].filter(Boolean);
+  const queryString = parts.length ? `?${parts.join("&")}` : "";
+  const content = await sevdeskFetchPdf(`/Invoice/${params.id}/getPdf${queryString}`);
+  if (params.outputPath) {
+    await writeFile(params.outputPath, Buffer.from(content, "base64"));
+  }
+  return content;
 }
 
 /**
@@ -989,4 +1019,64 @@ export async function uploadInvoiceAttachment(params: { filePath: string }): Pro
 
 export function formatAttachmentResult(doc: { id: string; filename: string; extension: string }): string {
   return `Attachment uploaded:\nDocument ID: ${doc.id}\nFile: ${doc.filename}.${doc.extension}\nPass the Document ID to send_invoice_email as additionalAttachments.`;
+}
+
+/**
+ * Layout (template / letterpaper) support
+ */
+export const listDocumentLayoutsSchema = {
+  type: z.enum(["Invoice", "invoicereminder", "Order", "Contractnote", "Packinglist", "Letter", "Creditnote"]).optional()
+    .describe("Template type (default: Invoice)"),
+};
+
+export interface DocumentLayout { id: string; name: string; default?: number | boolean }
+
+function layoutList<K extends string>(response: unknown, key: K): DocumentLayout[] {
+  // The DocServer endpoints answer either bare or wrapped in `objects`.
+  const r = response as Record<string, unknown>;
+  const inner = (r.objects ?? r) as Record<string, unknown>;
+  const list = (inner[key] ?? []) as Array<Record<string, unknown>>;
+  return list.map((t) => ({ id: String(t.id), name: String(t.name ?? t.translationCode ?? ""), default: t.default as number }));
+}
+
+export async function listDocumentLayouts(params: { type?: string }): Promise<{ templates: DocumentLayout[]; letterpapers: DocumentLayout[] }> {
+  const type = params.type ?? "Invoice";
+  const [templates, letterpapers] = await Promise.all([
+    sevdeskFetch<unknown>(`/DocServer/getTemplatesWithThumb?type=${encodeURIComponent(type)}`),
+    sevdeskFetch<unknown>(`/DocServer/getLetterpapersWithThumb`),
+  ]);
+  return { templates: layoutList(templates, "templates"), letterpapers: layoutList(letterpapers, "letterpapers") };
+}
+
+export function formatDocumentLayouts(layouts: { templates: DocumentLayout[]; letterpapers: DocumentLayout[] }): string {
+  const line = (l: DocumentLayout) => `- ${l.name} (ID: ${l.id})${l.default ? " [default]" : ""}`;
+  return [
+    `Templates (${layouts.templates.length}):`, ...layouts.templates.map(line),
+    "", `Letterpapers (${layouts.letterpapers.length}):`, ...layouts.letterpapers.map(line),
+  ].join("\n");
+}
+
+export const setInvoiceLayoutSchema = {
+  id: z.string().describe("The sevdesk invoice ID"),
+  template: z.string().optional().describe("Template ID (see list_document_layouts)"),
+  letterpaper: z.string().optional().describe("Letterpaper ID (see list_document_layouts)"),
+  language: z.string().optional().describe("Document language, e.g. de_DE, en_US"),
+};
+
+/**
+ * Set layout parameters of an invoice via PUT /Invoice/{id}/changeParameter (one call per key).
+ */
+export async function setInvoiceLayout(params: { id: string; template?: string; letterpaper?: string; language?: string }): Promise<string[]> {
+  const changes = (["template", "letterpaper", "language"] as const)
+    .filter((key) => params[key])
+    .map((key) => ({ key, value: params[key] as string }));
+  if (!changes.length) throw new Error("Pass at least one of template, letterpaper, language");
+  for (const change of changes) {
+    await sevdeskPut(`/Invoice/${params.id}/changeParameter`, change);
+  }
+  return changes.map((c) => `${c.key}=${c.value}`);
+}
+
+export function formatSetLayoutResult(id: string, changed: string[]): string {
+  return `Invoice ${id} layout updated: ${changed.join(", ")}`;
 }
