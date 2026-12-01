@@ -34,6 +34,9 @@ import {
   deleteInvoiceSchema,
   getInvoicePdfSchema,
   sendInvoiceEmailSchema,
+  uploadInvoiceAttachmentSchema,
+  uploadInvoiceAttachment,
+  formatAttachmentResult,
   resetInvoiceToDraftSchema,
   resetInvoiceToOpenSchema,
   markInvoiceSentSchema,
@@ -473,6 +476,15 @@ server.tool("get_invoice_pdf", "Get invoice PDF as base64 from sevdesk", getInvo
     return { content: [{ type: "text", text: formatPdfResult(content, params.id) }] };
   } catch (error) {
     return handleError(error, "getting invoice PDF");
+  }
+});
+
+server.tool("upload_invoice_attachment", "Upload a local file to sevdesk as a document to attach when emailing an invoice", uploadInvoiceAttachmentSchema, async (params) => {
+  try {
+    const doc = await uploadInvoiceAttachment(params);
+    return { content: [{ type: "text", text: formatAttachmentResult(doc) }] };
+  } catch (error) {
+    return handleError(error, "uploading invoice attachment");
   }
 });
 

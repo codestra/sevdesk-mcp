@@ -4,8 +4,45 @@
  */
 
 import { z } from "zod";
-import { sevdeskFetch, sevdeskPost, sevdeskPut, sevdeskDelete, sevdeskFetchPdf, buildQueryString, SevdeskApiResponse, SevdeskSingleResponse, extractSingleObject } from "../api.js";
+import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
+import { sevdeskFetch, sevdeskPost, sevdeskUploadFile, sevdeskPut, sevdeskDelete, sevdeskFetchPdf, buildQueryString, SevdeskApiResponse, SevdeskSingleResponse, extractSingleObject } from "../api.js";
 import type { Invoice, InvoicePos } from "../types.js";
+import { getContact } from "./contacts.js";
+import { listContactAddresses } from "./addresses.js";
+
+/**
+ * Reserve the next invoice number. The sevdesk editor treats a draft without a
+ * number as new and clears its recipient, so every invoice gets one up front.
+ */
+async function getNextInvoiceNumber(invoiceType: string): Promise<string> {
+  const response = await sevdeskFetch<{ objects: string }>(
+    `/Invoice/Factory/getNextInvoiceNumber?invoiceType=${encodeURIComponent(invoiceType)}&useNextNumber=true`
+  );
+  return response.objects;
+}
+
+/**
+ * Copy the contact's name and first address onto the invoice.
+ * sevdesk ignores takeDefaultAddress on Factory/saveInvoice, leaving the recipient blank.
+ */
+async function contactAddressFields(contactId: string): Promise<Record<string, unknown>> {
+  const [contact, addresses] = await Promise.all([
+    getContact({ id: contactId }),
+    listContactAddresses({ contactId, limit: 1 }),
+  ]);
+  const address = addresses[0];
+  const cityLine = [address?.zip, address?.city].filter(Boolean).join(" ");
+  return {
+    // The sevdesk UI and PDF render the multiline `address`, not the split fields.
+    address: [contact.name, address?.street, cityLine].filter(Boolean).join("\n"),
+    addressName: contact.name,
+    addressStreet: address?.street ?? null,
+    addressZip: address?.zip ?? null,
+    addressCity: address?.city ?? null,
+    addressCountry: address?.country ?? { id: 1, objectName: "StaticCountry" }, // Germany default
+  };
+}
 
 // Cache for current user ID
 let cachedUserId: string | null = null;
@@ -256,6 +293,7 @@ export const createRecurringInvoiceSchema = {
 export const updateInvoiceSchema = {
   id: z.string().describe("The sevdesk invoice ID to update"),
   invoiceNumber: z.string().optional().describe("Invoice number (e.g. RE-2026-50)"),
+  address: z.string().optional().describe("Recipient address block shown in the UI/PDF (newline separated)"),
   addressName: z.string().optional().describe("Recipient address: name line"),
   addressStreet: z.string().optional().describe("Recipient address: street"),
   addressZip: z.string().optional().describe("Recipient address: ZIP code"),
@@ -433,7 +471,7 @@ export async function createInvoice(params: {
     invoiceDate: invoiceDate,
     discount: params.discount || 0,
     discountTime: 0,
-    addressCountry: { id: 1, objectName: "StaticCountry" }, // Germany default
+    ...(await contactAddressFields(params.contactId)),
     status: 100, // Draft
     taxType: params.taxRule ? "default" : (params.taxType || "default"),
     currency: params.currency || "EUR",
@@ -444,9 +482,10 @@ export async function createInvoice(params: {
     showNet: params.showNet !== false,
   };
 
-  if (params.invoiceNumber !== undefined) invoice.invoiceNumber = params.invoiceNumber;
+  invoice.invoiceNumber = params.invoiceNumber ?? (await getNextInvoiceNumber(params.invoiceType || "RE"));
   if (params.taxRule !== undefined) invoice.taxRule = { id: params.taxRule, objectName: "TaxRule" };
-  if (params.header !== undefined) invoice.header = params.header;
+  // sevdesk otherwise uses the bare number as title; the UI default is "Rechnung Nr. …"
+  invoice.header = params.header ?? `Rechnung Nr. ${invoice.invoiceNumber}`;
   if (params.headText !== undefined) invoice.headText = params.headText;
   if (params.footText !== undefined) invoice.footText = params.footText;
   if (params.deliveryDate !== undefined) invoice.deliveryDate = params.deliveryDate;
@@ -524,7 +563,7 @@ export async function createRecurringInvoice(params: {
     invoiceDate: new Date().toISOString().split("T")[0],
     discount: params.discount || 0,
     discountTime: 0,
-    addressCountry: { id: 1, objectName: "StaticCountry" },
+    ...(await contactAddressFields(params.contactId)),
     status: 100,
     taxType: params.taxRule ? "default" : (params.taxType || "default"),
     currency: params.currency || "EUR",
@@ -581,6 +620,7 @@ export async function createRecurringInvoice(params: {
 export async function updateInvoice(params: {
   id: string;
   invoiceNumber?: string;
+  address?: string;
   addressName?: string;
   addressStreet?: string;
   addressZip?: string;
@@ -596,6 +636,7 @@ export async function updateInvoice(params: {
   const body: Record<string, unknown> = {};
 
   if (params.invoiceNumber !== undefined) body.invoiceNumber = params.invoiceNumber;
+  if (params.address !== undefined) body.address = params.address;
   if (params.addressName !== undefined) body.addressName = params.addressName;
   if (params.addressStreet !== undefined) body.addressStreet = params.addressStreet;
   if (params.addressZip !== undefined) body.addressZip = params.addressZip;
@@ -921,4 +962,31 @@ export function formatPositionResult(pos: InvoicePos, action: string): string {
  */
 export function formatPositionDeleteResult(id: string): string {
   return `Invoice position ${id} deleted successfully.`;
+}
+
+/**
+ * Upload invoice attachment schema
+ */
+export const uploadInvoiceAttachmentSchema = {
+  filePath: z.string().describe("Absolute path to a local file (pdf, png, jpg, xls, xlsx, doc, docx, xml)"),
+};
+
+/**
+ * Upload a file as a sevdesk Document, the way the invoice editor does.
+ * sevdesk keeps invoice attachments as unlinked Documents; pass the returned id to
+ * send_invoice_email's additionalAttachments. Endpoint is undocumented (seen in the web app).
+ */
+export async function uploadInvoiceAttachment(params: { filePath: string }): Promise<{ id: string; filename: string; extension: string }> {
+  const content = await readFile(params.filePath);
+  const docs = await sevdeskUploadFile<Array<{ id: string; filename: string; extension: string }>>(
+    "/Document/Factory/fileUpload",
+    content.toString("base64"),
+    basename(params.filePath),
+    "files[]"
+  );
+  return docs[0];
+}
+
+export function formatAttachmentResult(doc: { id: string; filename: string; extension: string }): string {
+  return `Attachment uploaded:\nDocument ID: ${doc.id}\nFile: ${doc.filename}.${doc.extension}\nPass the Document ID to send_invoice_email as additionalAttachments.`;
 }

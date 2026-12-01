@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from './mocks/node.js'
-import { makeInvoice, makeInvoicePos } from './mocks/fixtures.js'
+import { makeInvoice, makeInvoicePos, makeContactAddress } from './mocks/fixtures.js'
 import {
   listInvoices,
   getInvoice,
@@ -35,6 +35,7 @@ import {
   formatInvoicePositionsList,
   formatPositionResult,
   formatPositionDeleteResult,
+  uploadInvoiceAttachment,
 } from '../tools/invoices.js'
 
 const BASE = 'https://my.sevdesk.de/api/v1'
@@ -270,6 +271,30 @@ describe('createInvoice', () => {
     )
     await createInvoice({ contactId: '1', positions: [basePosition] })
     expect((capturedBody.invoice as Record<string, unknown>).showNet).toBe(true)
+  })
+})
+
+describe('createInvoice recipient address', () => {
+  it('copies contact name and first address onto the invoice', async () => {
+    let capturedBody: Record<string, unknown> = {}
+    server.use(
+      http.get(`${BASE}/ContactAddress`, () =>
+        HttpResponse.json({ objects: [makeContactAddress({ street: 'Fährstraße 217', zip: '40221', city: 'Düsseldorf' })] })
+      ),
+      http.post(`${BASE}/Invoice/Factory/saveInvoice`, async ({ request }) => {
+        capturedBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ objects: { invoice: makeInvoice() } })
+      })
+    )
+    await createInvoice({ contactId: '1', positions: [basePosition] })
+    const inv = capturedBody.invoice as Record<string, unknown>
+    expect(inv.address).toBe('Test Company GmbH\nFährstraße 217\n40221 Düsseldorf')
+    expect(inv.addressName).toBe('Test Company GmbH')
+    expect(inv.invoiceNumber).toBe('RE-1001')
+    expect(inv.header).toBe('Rechnung Nr. RE-1001')
+    expect(inv.addressStreet).toBe('Fährstraße 217')
+    expect(inv.addressZip).toBe('40221')
+    expect(inv.addressCity).toBe('Düsseldorf')
   })
 })
 
@@ -918,5 +943,25 @@ describe('position format functions', () => {
 
   it('formatPositionDeleteResult includes ID', () => {
     expect(formatPositionDeleteResult('100')).toBe('Invoice position 100 deleted successfully.')
+  })
+})
+
+describe('uploadInvoiceAttachment', () => {
+  it('posts the file as files[] and returns the document', async () => {
+    const { writeFile, mkdtemp } = await import('node:fs/promises')
+    const { join } = await import('node:path')
+    const { tmpdir } = await import('node:os')
+    const path = join(await mkdtemp(join(tmpdir(), 'sev-')), 'costs.pdf')
+    await writeFile(path, 'pdf-bytes')
+    let field: FormDataEntryValue | null = null
+    server.use(
+      http.post(`${BASE}/Document/Factory/fileUpload`, async ({ request }) => {
+        field = (await request.formData()).get('files[]')
+        return HttpResponse.json({ objects: [{ id: '42', filename: 'costs', extension: 'pdf' }] })
+      })
+    )
+    const doc = await uploadInvoiceAttachment({ filePath: path })
+    expect(doc.id).toBe('42')
+    expect((field as File).name).toBe('costs.pdf')
   })
 })

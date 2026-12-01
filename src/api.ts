@@ -226,11 +226,12 @@ export interface VoucherFileUploadResponse {
  * Upload file to sevdesk API (multipart/form-data)
  * Used for attaching receipts/documents to vouchers
  */
-export async function sevdeskUploadFile(
+export async function sevdeskUploadFile<T = VoucherFileUploadResponse>(
   endpoint: string,
   fileContent: string, // base64 encoded
-  fileName: string
-): Promise<VoucherFileUploadResponse> {
+  fileName: string,
+  fieldName = "file"
+): Promise<T> {
   const url = `${SEVDESK_API_BASE}${endpoint}`;
 
   // Decode base64 to binary
@@ -241,7 +242,7 @@ export async function sevdeskUploadFile(
 
   // Create FormData and append the file
   const formData = new FormData();
-  formData.append("file", blob, fileName);
+  formData.append(fieldName, blob, fileName);
 
   // Build headers without Content-Type (FormData sets it with boundary)
   const headers = buildHeaders();
@@ -259,6 +260,6 @@ export async function sevdeskUploadFile(
     );
   }
 
-  const data = await response.json() as { objects: VoucherFileUploadResponse };
+  const data = await response.json() as { objects: T };
   return data.objects;
 }

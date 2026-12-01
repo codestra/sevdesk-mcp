@@ -41,6 +41,9 @@ export const handlers = [
   http.get(`${BASE}/Invoice/:id`, () =>
     HttpResponse.json({ objects: makeInvoice() })
   ),
+  http.get(`${BASE}/Invoice/Factory/getNextInvoiceNumber`, () =>
+    HttpResponse.json({ objects: 'RE-1001' })
+  ),
   http.post(`${BASE}/Invoice/Factory/saveInvoice`, () =>
     HttpResponse.json({ objects: { invoice: makeInvoice() } })
   ),
