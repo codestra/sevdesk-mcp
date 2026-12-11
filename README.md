@@ -150,6 +150,7 @@ Add to `.mcp.json` in your project directory (project-specific) or `~/.claude/.m
 | `get_order_pdf` | Get order PDF as base64 |
 | `send_order_email` | Send order via email |
 | `change_order_status` | Change order status |
+| `set_order_layout` | Set template, letterpaper and/or language of an order |
 | `list_order_positions` | List order line items |
 | `get_order_position` | Get position details |
 | `create_order_position` | Add line item |

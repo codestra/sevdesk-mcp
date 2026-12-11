@@ -186,6 +186,16 @@ export const changeOrderStatusSchema = {
 };
 
 /**
+ * Set order layout schema
+ */
+export const setOrderLayoutSchema = {
+  id: z.string().describe("The sevdesk order ID"),
+  template: z.string().optional().describe("Template ID (see list_document_layouts with type Order)"),
+  letterpaper: z.string().optional().describe("Letterpaper ID (see list_document_layouts), e.g. the mekanio letterpaper for Mekanio offers"),
+  language: z.string().optional().describe("Document language, e.g. de_DE, en_US"),
+};
+
+/**
  * List order positions schema
  */
 export const listOrderPositionsSchema = {
@@ -496,6 +506,20 @@ export async function changeOrderStatus(params: { id: string; status: number }):
 }
 
 /**
+ * Set layout parameters of an order via PUT /Order/{id}/changeParameter (one call per key).
+ */
+export async function setOrderLayout(params: { id: string; template?: string; letterpaper?: string; language?: string }): Promise<string[]> {
+  const changes = (["template", "letterpaper", "language"] as const)
+    .filter((key) => params[key])
+    .map((key) => ({ key, value: params[key] as string }));
+  if (!changes.length) throw new Error("Pass at least one of template, letterpaper, language");
+  for (const change of changes) {
+    await sevdeskPut(`/Order/${params.id}/changeParameter`, change);
+  }
+  return changes.map((c) => `${c.key}=${c.value}`);
+}
+
+/**
  * List order positions
  */
 export async function listOrderPositions(params: {
@@ -687,6 +711,13 @@ export function formatOrderEmailSentResult(id: string, email: string): string {
  */
 export function formatOrderStatusChangeResult(order: Order): string {
   return `Order ${order.orderNumber} status changed to: ${getStatusLabel(order.status)}`;
+}
+
+/**
+ * Format order layout change result
+ */
+export function formatOrderLayoutResult(id: string, changed: string[]): string {
+  return `Order ${id} layout updated: ${changed.join(", ")}`;
 }
 
 /**

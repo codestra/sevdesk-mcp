@@ -173,6 +173,7 @@ import {
   getOrderPdfSchema,
   sendOrderEmailSchema,
   changeOrderStatusSchema,
+  setOrderLayoutSchema,
   listOrderPositionsSchema,
   getOrderPositionSchema,
   createOrderPositionSchema,
@@ -186,6 +187,7 @@ import {
   getOrderPdf,
   sendOrderEmail,
   changeOrderStatus,
+  setOrderLayout,
   listOrderPositions,
   getOrderPosition,
   createOrderPosition,
@@ -198,6 +200,7 @@ import {
   formatOrderPdfResult,
   formatOrderEmailSentResult,
   formatOrderStatusChangeResult,
+  formatOrderLayoutResult,
   formatOrderPositionsList,
   formatOrderPosition,
   formatOrderPositionResult,
@@ -915,6 +918,15 @@ server.tool("change_order_status", "Change order status in sevdesk", changeOrder
     return { content: [{ type: "text", text: formatOrderStatusChangeResult(order) }] };
   } catch (error) {
     return handleError(error, "changing order status");
+  }
+});
+
+server.tool("set_order_layout", "Set template, letterpaper and/or language of an order (offer, confirmation)", setOrderLayoutSchema, async (params) => {
+  try {
+    const changed = await setOrderLayout(params);
+    return { content: [{ type: "text", text: formatOrderLayoutResult(params.id, changed) }] };
+  } catch (error) {
+    return handleError(error, "setting order layout");
   }
 });
 
