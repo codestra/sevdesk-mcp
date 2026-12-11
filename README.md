@@ -1,6 +1,8 @@
 # sevdesk MCP Server v2.0
 
-A comprehensive Model Context Protocol (MCP) server for integrating with the [sevdesk](https://sevdesk.de) German accounting and bookkeeping API. Features **76 tools** for full CRUD operations across all major sevdesk resources.
+A comprehensive Model Context Protocol (MCP) server for integrating with the [sevdesk](https://sevdesk.de) German accounting and bookkeeping API. Features **more than 100 tools** for full CRUD operations across all major sevdesk resources. It lets Claude and other AI assistants write invoices and offers, record vouchers, maintain contacts, book payments and export data for DATEV.
+
+**Auf Deutsch:** sevdesk-mcp ist ein MCP-Server (Model Context Protocol) für die Buchhaltungssoftware sevdesk. Damit arbeiten Claude und andere KI-Assistenten direkt mit sevdesk: Rechnungen und Angebote schreiben, Belege erfassen, Kontakte pflegen, Zahlungen verbuchen und Daten für DATEV exportieren. Die Einrichtung ist unten auf Englisch beschrieben.
 
 ## Features
 
@@ -25,7 +27,7 @@ A comprehensive Model Context Protocol (MCP) server for integrating with the [se
 ## Installation
 
 ```bash
-git clone https://github.com/sajadghawami/sevdesk-mcp.git
+git clone https://github.com/codestra/sevdesk-mcp.git
 cd sevdesk-mcp
 
 # Install dependencies (choose one)
@@ -282,4 +284,4 @@ This server integrates with the sevdesk REST API. For complete API documentation
 
 ## License
 
-ISC
+[ISC](LICENSE)
