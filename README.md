@@ -283,6 +283,17 @@ sevdesk-mcp/
 └── tsconfig.json
 ```
 
+## Releases
+
+Releases are automatic. Every merge to `main` is built and tested; if it contains a `feat:` or `fix:` commit, the version in `package.json` is bumped, a tag is created and a GitHub release with notes is published.
+
+| Commit type | Release |
+|---|---|
+| `fix: ...` | patch (2.0.0 → 2.0.1) |
+| `feat: ...` | minor (2.0.0 → 2.1.0) |
+| `feat!: ...` or a `BREAKING CHANGE:` footer | major (2.0.0 → 3.0.0) |
+| `chore:`, `docs:`, `test:`, `ci:`, `refactor:` | no release |
+
 ## API Reference
 
 This server integrates with the sevdesk REST API. For complete API documentation, see:
