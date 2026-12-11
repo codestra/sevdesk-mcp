@@ -1,7 +1,7 @@
 {
   "name": "sevdesk-mcp",
-  "version": "1.0.0",
-  "description": "MCP server for sevdesk integration",
+  "version": "2.0.0",
+  "description": "MCP server for sevdesk: lets Claude and other AI assistants work with sevdesk invoices, offers, vouchers, contacts and bank transactions",
   "type": "module",
   "main": "build/index.js",
   "bin": {
@@ -21,11 +21,25 @@
   },
   "keywords": [
     "mcp",
+    "mcp-server",
+    "model-context-protocol",
     "sevdesk",
-    "model-context-protocol"
+    "accounting",
+    "invoicing",
+    "bookkeeping",
+    "claude",
+    "ai"
   ],
-  "author": "",
+  "author": "codestra GmbH (https://codestra.ai)",
   "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codestra/sevdesk-mcp.git"
+  },
+  "homepage": "https://github.com/codestra/sevdesk-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/codestra/sevdesk-mcp/issues"
+  },
   "packageManager": "pnpm@10.25.0",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.25.3",
