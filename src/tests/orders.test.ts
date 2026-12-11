@@ -11,6 +11,7 @@ import {
   getOrderPdf,
   sendOrderEmail,
   changeOrderStatus,
+  setOrderLayout,
   listOrderPositions,
   getOrderPosition,
   createOrderPosition,
@@ -549,6 +550,25 @@ describe('changeOrderStatus', () => {
     const result = await changeOrderStatus({ id: '40', status: 200 })
     expect(capturedBody.value).toBe(200)
     expect(result.status).toBe('200')
+  })
+})
+
+describe('setOrderLayout', () => {
+  it('sends one changeParameter call per given key', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.put(`${BASE}/Order/40/changeParameter`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ result: '1' })
+      })
+    )
+    const changed = await setOrderLayout({ id: '40', letterpaper: 'l1', language: 'de_DE' })
+    expect(bodies).toEqual([{ key: 'letterpaper', value: 'l1' }, { key: 'language', value: 'de_DE' }])
+    expect(changed).toEqual(['letterpaper=l1', 'language=de_DE'])
+  })
+
+  it('rejects a call without any layout key', async () => {
+    await expect(setOrderLayout({ id: '40' })).rejects.toThrow('Pass at least one')
   })
 })
 

@@ -64,6 +64,11 @@ Add to your `claude_desktop_config.json`:
 }
 ```
 
+Optional: `SEVDESK_INVOICE_TEMPLATE` and `SEVDESK_INVOICE_LETTERPAPER` (IDs from `list_document_layouts`).
+`create_invoice` applies them to every new invoice unless `template` / `letterpaper` are passed.
+The factory endpoint takes no layout fields, so without them sevdesk may pick a layout that is
+not the account default.
+
 ### Claude Code
 
 Add to `.mcp.json` in your project directory (project-specific) or `~/.claude/.mcp.json` (global):
@@ -104,7 +109,9 @@ Add to `.mcp.json` in your project directory (project-specific) or `~/.claude/.m
 | `create_invoice` | Create invoice with line items |
 | `update_invoice` | Update existing invoice |
 | `delete_invoice` | Delete an invoice |
-| `get_invoice_pdf` | Get invoice PDF as base64 |
+| `get_invoice_pdf` | Get invoice PDF as base64 or write it to `outputPath` (sends `preventSendBy=true`, so a draft stays a draft) |
+| `list_document_layouts` | List layout templates and letterpapers with their IDs |
+| `set_invoice_layout` | Set template, letterpaper and/or language of an invoice |
 | `send_invoice_email` | Send invoice via email |
 | `change_invoice_status` | Change invoice status |
 | `book_invoice_payment` | Record a payment |
@@ -143,6 +150,7 @@ Add to `.mcp.json` in your project directory (project-specific) or `~/.claude/.m
 | `get_order_pdf` | Get order PDF as base64 |
 | `send_order_email` | Send order via email |
 | `change_order_status` | Change order status |
+| `set_order_layout` | Set template, letterpaper and/or language of an order |
 | `list_order_positions` | List order line items |
 | `get_order_position` | Get position details |
 | `create_order_position` | Add line item |

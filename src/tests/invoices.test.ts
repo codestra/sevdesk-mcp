@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from './mocks/node.js'
-import { makeInvoice, makeInvoicePos } from './mocks/fixtures.js'
+import { makeInvoice, makeInvoicePos, makeContactAddress } from './mocks/fixtures.js'
 import {
   listInvoices,
   getInvoice,
@@ -10,6 +10,9 @@ import {
   updateInvoice,
   deleteInvoice,
   getInvoicePdf,
+  listDocumentLayouts,
+  formatDocumentLayouts,
+  setInvoiceLayout,
   sendInvoiceEmail,
   resetInvoiceToDraft,
   resetInvoiceToOpen,
@@ -35,6 +38,7 @@ import {
   formatInvoicePositionsList,
   formatPositionResult,
   formatPositionDeleteResult,
+  uploadInvoiceAttachment,
 } from '../tools/invoices.js'
 
 const BASE = 'https://my.sevdesk.de/api/v1'
@@ -273,6 +277,30 @@ describe('createInvoice', () => {
   })
 })
 
+describe('createInvoice recipient address', () => {
+  it('copies contact name and first address onto the invoice', async () => {
+    let capturedBody: Record<string, unknown> = {}
+    server.use(
+      http.get(`${BASE}/ContactAddress`, () =>
+        HttpResponse.json({ objects: [makeContactAddress({ street: 'Fährstraße 217', zip: '40221', city: 'Düsseldorf' })] })
+      ),
+      http.post(`${BASE}/Invoice/Factory/saveInvoice`, async ({ request }) => {
+        capturedBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ objects: { invoice: makeInvoice() } })
+      })
+    )
+    await createInvoice({ contactId: '1', positions: [basePosition] })
+    const inv = capturedBody.invoice as Record<string, unknown>
+    expect(inv.address).toBe('Test Company GmbH\nFährstraße 217\n40221 Düsseldorf')
+    expect(inv.addressName).toBe('Test Company GmbH')
+    expect(inv.invoiceNumber).toBe('RE-1001')
+    expect(inv.header).toBe('Rechnung Nr. RE-1001')
+    expect(inv.addressStreet).toBe('Fährstraße 217')
+    expect(inv.addressZip).toBe('40221')
+    expect(inv.addressCity).toBe('Düsseldorf')
+  })
+})
+
 describe('createRecurringInvoice', () => {
   it('sets invoiceType to WKR and includes recurring fields', async () => {
     let capturedBody: Record<string, unknown> = {}
@@ -427,6 +455,86 @@ describe('getInvoicePdf', () => {
     )
     await getInvoicePdf({ id: '10', download: true })
     expect(url).toContain('download=true')
+  })
+
+  it('sends preventSendBy=true by default so a draft stays a draft', async () => {
+    let url = ''
+    server.use(
+      http.get(`${BASE}/Invoice/10/getPdf`, ({ request }) => {
+        url = request.url
+        return HttpResponse.json({ objects: { content: 'pdfBase64' } })
+      })
+    )
+    await getInvoicePdf({ id: '10' })
+    expect(url).toContain('preventSendBy=true')
+  })
+
+  it('omits preventSendBy when explicitly disabled', async () => {
+    let url = ''
+    server.use(
+      http.get(`${BASE}/Invoice/10/getPdf`, ({ request }) => {
+        url = request.url
+        return HttpResponse.json({ objects: { content: 'pdfBase64' } })
+      })
+    )
+    await getInvoicePdf({ id: '10', preventSendBy: false })
+    expect(url).not.toContain('preventSendBy')
+  })
+
+  it('writes the decoded PDF to outputPath', async () => {
+    const { mkdtemp, readFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = await mkdtemp(join(tmpdir(), 'sevdesk-pdf-'))
+    const out = join(dir, 'invoice.pdf')
+    server.use(
+      http.get(`${BASE}/Invoice/10/getPdf`, () =>
+        HttpResponse.json({ objects: { content: Buffer.from('%PDF-1.5 test').toString('base64') } })
+      )
+    )
+    await getInvoicePdf({ id: '10', outputPath: out })
+    expect((await readFile(out)).toString()).toBe('%PDF-1.5 test')
+  })
+})
+
+describe('listDocumentLayouts', () => {
+  it('returns templates and letterpapers with ids and names', async () => {
+    let templateUrl = ''
+    server.use(
+      http.get(`${BASE}/DocServer/getTemplatesWithThumb`, ({ request }) => {
+        templateUrl = request.url
+        return HttpResponse.json({ objects: { result: '1', templates: [
+          { id: 't1', name: 'einfach', default: 1 }, { id: 't2', name: 'SEVDOC_TEMPLATE_STANDARD', default: 0 },
+        ] } })
+      }),
+      http.get(`${BASE}/DocServer/getLetterpapersWithThumb`, () =>
+        HttpResponse.json({ result: '1', letterpapers: [{ id: 'l1', name: 'codestra', default: 1 }] })
+      )
+    )
+    const layouts = await listDocumentLayouts({})
+    expect(templateUrl).toContain('type=Invoice')
+    expect(layouts.templates.map((t) => t.id)).toEqual(['t1', 't2'])
+    expect(layouts.letterpapers[0]).toMatchObject({ id: 'l1', name: 'codestra' })
+    expect(formatDocumentLayouts(layouts)).toContain('einfach (ID: t1) [default]')
+  })
+})
+
+describe('setInvoiceLayout', () => {
+  it('sends one changeParameter call per given key', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    server.use(
+      http.put(`${BASE}/Invoice/10/changeParameter`, async ({ request }) => {
+        bodies.push(await request.json() as Record<string, unknown>)
+        return HttpResponse.json({ result: '1' })
+      })
+    )
+    const changed = await setInvoiceLayout({ id: '10', template: 't1', letterpaper: 'l1' })
+    expect(bodies).toEqual([{ key: 'template', value: 't1' }, { key: 'letterpaper', value: 'l1' }])
+    expect(changed).toEqual(['template=t1', 'letterpaper=l1'])
+  })
+
+  it('rejects a call without any layout key', async () => {
+    await expect(setInvoiceLayout({ id: '10' })).rejects.toThrow('at least one')
   })
 })
 
@@ -918,5 +1026,77 @@ describe('position format functions', () => {
 
   it('formatPositionDeleteResult includes ID', () => {
     expect(formatPositionDeleteResult('100')).toBe('Invoice position 100 deleted successfully.')
+  })
+})
+
+describe('uploadInvoiceAttachment', () => {
+  it('posts the file as files[] and returns the document', async () => {
+    const { writeFile, mkdtemp } = await import('node:fs/promises')
+    const { join } = await import('node:path')
+    const { tmpdir } = await import('node:os')
+    const path = join(await mkdtemp(join(tmpdir(), 'sev-')), 'costs.pdf')
+    await writeFile(path, 'pdf-bytes')
+    let field: FormDataEntryValue | null = null
+    server.use(
+      http.post(`${BASE}/Document/Factory/fileUpload`, async ({ request }) => {
+        field = (await request.formData()).get('files[]')
+        return HttpResponse.json({ objects: [{ id: '42', filename: 'costs', extension: 'pdf' }] })
+      })
+    )
+    const doc = await uploadInvoiceAttachment({ filePath: path })
+    expect(doc.id).toBe('42')
+    expect((field as File).name).toBe('costs.pdf')
+  })
+})
+
+describe('createInvoice layout', () => {
+  const position = { quantity: 1, price: 10, name: 'X', taxRate: 19 }
+
+  it('sets template and letterpaper from the env defaults after saving', async () => {
+    process.env.SEVDESK_INVOICE_TEMPLATE = 'tEnv'
+    process.env.SEVDESK_INVOICE_LETTERPAPER = 'lEnv'
+    const bodies: Array<Record<string, unknown>> = []
+    server.use(
+      http.put(`${BASE}/Invoice/:id/changeParameter`, async ({ request }) => {
+        bodies.push(await request.json() as Record<string, unknown>)
+        return HttpResponse.json({ result: '1' })
+      })
+    )
+    try {
+      await createInvoice({ contactId: '1', positions: [position] })
+    } finally {
+      delete process.env.SEVDESK_INVOICE_TEMPLATE
+      delete process.env.SEVDESK_INVOICE_LETTERPAPER
+    }
+    expect(bodies).toEqual([{ key: 'template', value: 'tEnv' }, { key: 'letterpaper', value: 'lEnv' }])
+  })
+
+  it('prefers explicit ids over the env defaults', async () => {
+    process.env.SEVDESK_INVOICE_TEMPLATE = 'tEnv'
+    const bodies: Array<Record<string, unknown>> = []
+    server.use(
+      http.put(`${BASE}/Invoice/:id/changeParameter`, async ({ request }) => {
+        bodies.push(await request.json() as Record<string, unknown>)
+        return HttpResponse.json({ result: '1' })
+      })
+    )
+    try {
+      await createInvoice({ contactId: '1', positions: [position], template: 'tParam' })
+    } finally {
+      delete process.env.SEVDESK_INVOICE_TEMPLATE
+    }
+    expect(bodies).toEqual([{ key: 'template', value: 'tParam' }])
+  })
+
+  it('makes no layout call when nothing is configured', async () => {
+    let called = false
+    server.use(
+      http.put(`${BASE}/Invoice/:id/changeParameter`, () => {
+        called = true
+        return HttpResponse.json({ result: '1' })
+      })
+    )
+    await createInvoice({ contactId: '1', positions: [position] })
+    expect(called).toBe(false)
   })
 })

@@ -34,6 +34,15 @@ import {
   deleteInvoiceSchema,
   getInvoicePdfSchema,
   sendInvoiceEmailSchema,
+  uploadInvoiceAttachmentSchema,
+  uploadInvoiceAttachment,
+  formatAttachmentResult,
+  listDocumentLayoutsSchema,
+  listDocumentLayouts,
+  formatDocumentLayouts,
+  setInvoiceLayoutSchema,
+  setInvoiceLayout,
+  formatSetLayoutResult,
   resetInvoiceToDraftSchema,
   resetInvoiceToOpenSchema,
   markInvoiceSentSchema,
@@ -164,6 +173,7 @@ import {
   getOrderPdfSchema,
   sendOrderEmailSchema,
   changeOrderStatusSchema,
+  setOrderLayoutSchema,
   listOrderPositionsSchema,
   getOrderPositionSchema,
   createOrderPositionSchema,
@@ -177,6 +187,7 @@ import {
   getOrderPdf,
   sendOrderEmail,
   changeOrderStatus,
+  setOrderLayout,
   listOrderPositions,
   getOrderPosition,
   createOrderPosition,
@@ -189,6 +200,7 @@ import {
   formatOrderPdfResult,
   formatOrderEmailSentResult,
   formatOrderStatusChangeResult,
+  formatOrderLayoutResult,
   formatOrderPositionsList,
   formatOrderPosition,
   formatOrderPositionResult,
@@ -470,9 +482,39 @@ server.tool("delete_invoice", "Delete an invoice from sevdesk", deleteInvoiceSch
 server.tool("get_invoice_pdf", "Get invoice PDF as base64 from sevdesk", getInvoicePdfSchema, async (params) => {
   try {
     const content = await getInvoicePdf(params);
-    return { content: [{ type: "text", text: formatPdfResult(content, params.id) }] };
+    const text = params.outputPath
+      ? `Invoice ${params.id} PDF written to ${params.outputPath} (${Buffer.from(content, "base64").length} bytes)`
+      : formatPdfResult(content, params.id);
+    return { content: [{ type: "text", text }] };
   } catch (error) {
     return handleError(error, "getting invoice PDF");
+  }
+});
+
+server.tool("list_document_layouts", "List sevdesk layout templates and letterpapers with their IDs", listDocumentLayoutsSchema, async (params) => {
+  try {
+    const layouts = await listDocumentLayouts(params);
+    return { content: [{ type: "text", text: formatDocumentLayouts(layouts) }] };
+  } catch (error) {
+    return handleError(error, "listing document layouts");
+  }
+});
+
+server.tool("set_invoice_layout", "Set template, letterpaper and/or language of an invoice", setInvoiceLayoutSchema, async (params) => {
+  try {
+    const changed = await setInvoiceLayout(params);
+    return { content: [{ type: "text", text: formatSetLayoutResult(params.id, changed) }] };
+  } catch (error) {
+    return handleError(error, "setting invoice layout");
+  }
+});
+
+server.tool("upload_invoice_attachment", "Upload a local file to sevdesk as a document to attach when emailing an invoice", uploadInvoiceAttachmentSchema, async (params) => {
+  try {
+    const doc = await uploadInvoiceAttachment(params);
+    return { content: [{ type: "text", text: formatAttachmentResult(doc) }] };
+  } catch (error) {
+    return handleError(error, "uploading invoice attachment");
   }
 });
 
@@ -876,6 +918,15 @@ server.tool("change_order_status", "Change order status in sevdesk", changeOrder
     return { content: [{ type: "text", text: formatOrderStatusChangeResult(order) }] };
   } catch (error) {
     return handleError(error, "changing order status");
+  }
+});
+
+server.tool("set_order_layout", "Set template, letterpaper and/or language of an order (offer, confirmation)", setOrderLayoutSchema, async (params) => {
+  try {
+    const changed = await setOrderLayout(params);
+    return { content: [{ type: "text", text: formatOrderLayoutResult(params.id, changed) }] };
+  } catch (error) {
+    return handleError(error, "setting order layout");
   }
 });
 
