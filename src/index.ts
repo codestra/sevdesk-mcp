@@ -2,6 +2,10 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { createRequire } from "node:module";
+
+// The version lives in package.json only; the release workflow bumps it there.
+const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
 
 // Import contact tools
 import {
@@ -351,7 +355,7 @@ import {
 // Create MCP server instance
 const server = new McpServer({
   name: "sevdesk-mcp",
-  version: "2.0.0",
+  version,
 });
 
 // Helper for error handling
